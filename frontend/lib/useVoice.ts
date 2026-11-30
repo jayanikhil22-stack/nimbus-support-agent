@@ -48,12 +48,29 @@ function getRecognitionCtor(): SpeechRecognitionCtor | null {
   return w.SpeechRecognition ?? w.webkitSpeechRecognition ?? null;
 }
 
+// Speech recognition writes numbers as digits ("six" -> "6") while the agent's text may spell them out
+// ("twenty-six"), so normalise number words to digits before comparing transcripts with what was said.
+const NUMBER_WORDS: Record<string, string> = Object.fromEntries([
+  ..."zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen"
+    .split(" ")
+    .map((w, i) => [w, String(i)]),
+  ...["twenty", "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety"].map((w, i) => [w, String((i + 2) * 10)]),
+  ["hundred", "100"],
+  ["thousand", "1000"],
+]);
+
 const words = (s: string) =>
   s
     .toLowerCase()
     .replace(/[^a-z0-9'\s]/g, " ")
     .split(/\s+/)
-    .filter(Boolean);
+    .filter(Boolean)
+    .map((w) => NUMBER_WORDS[w] ?? w);
+
+// Utterances that mean "stop talking": they interrupt the agent and are never sent as a question.
+const STOP_COMMAND =
+  /^(?:(?:hey|ok|okay|no|um|uh|please|oh)\s+)*(?:stop|wait|cancel|pause|hold on|hang on|never ?mind|be quiet|quiet|shut up|enough|that's enough)(?:\s+(?:it|that|now|please|talking|there|a (?:sec|second|moment)))*$/;
+export const isStopCommand = (text: string) => STOP_COMMAND.test(words(text).join(" "));
 
 export interface VoiceTranscriptLine {
   id: number;
@@ -185,7 +202,7 @@ export function useVoice(agent: Agent) {
     if (!isBusy() || bargedRef.current) return;
     if (isEcho(interimText)) return;
     const n = words(interimText).length;
-    if (n >= 2 || (n >= 1 && vadActiveRef.current)) {
+    if (n >= 2 || (n >= 1 && vadActiveRef.current) || isStopCommand(interimText)) {
       bargedRef.current = true;
       interrupt();
     }
@@ -308,7 +325,14 @@ export function useVoice(agent: Agent) {
         }
         if (finalText.trim()) {
           setInterim("");
+          if (isStopCommand(finalText)) {
+            // "stop", "hey wait", "never mind"…: interrupt only, never ask the agent about it
+            interrupt();
+            addLine({ role: "user", text: finalText.trim() });
+            return;
+          }
           if (isBusy() && isEcho(finalText) && !bargedRef.current) return; // our own TTS picked up by the mic
+          if (isBusy() && !/[a-z]/i.test(finalText)) return; // bare numbers/noise while the agent talks: almost always echo
           runTurn(finalText.trim());
         }
       };

@@ -134,6 +134,33 @@ def create_ticket(subject: str, description: str, priority: str = "normal") -> d
     }
 
 
+# --------------------------------------------------------------------------- guardrail
+# Escalation has side effects (a human gets paged), and smaller models will happily read a vague reply
+# as consent. So create_ticket only runs when the customer's latest message clearly asks for a human,
+# says yes right after the agent offered one, or is clearly angry.
+_ASKS_FOR_HUMAN = re.compile(
+    r"\b(human|person|real (agent|person)|representative|specialist|someone|somebody|agent|manager|supervisor|"
+    r"escalat\w*|ticket|complain\w*|speak (to|with)|talk (to|with)|call me|contact me)\b",
+    re.I,
+)
+_AFFIRMATIVE = re.compile(
+    r"^\s*(yes|yeah|yep|yup|sure|ok(ay)?|please( do)?|go ahead|do it|that would be (great|good)|i would|i'd like that)\b",
+    re.I,
+)
+_ANGRY = re.compile(r"\b(ridiculous|unacceptable|furious|terrible|worst|disgusting|outrageous|scam|lawyer|chargeback)\b", re.I)
+_OFFERED = re.compile(r"\b(specialist|human|ticket|someone|person|team|escalat\w*)\b", re.I)
+
+
+def ticket_allowed(user_message: str, previous_answer: str) -> tuple[bool, str]:
+    if _ASKS_FOR_HUMAN.search(user_message):
+        return True, "customer asked for a human"
+    if _ANGRY.search(user_message):
+        return True, "customer is clearly upset"
+    if _AFFIRMATIVE.search(user_message) and _OFFERED.search(previous_answer or ""):
+        return True, "customer accepted the offer to escalate"
+    return False, "customer has not clearly asked for a human"
+
+
 TOOL_SPECS: list[dict[str, Any]] = [
     {
         "name": "lookup_order",

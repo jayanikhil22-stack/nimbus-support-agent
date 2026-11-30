@@ -30,7 +30,7 @@ from . import config
 from .kb import KnowledgeBase
 from .llm import estimate_tokens, make_provider
 from .store import Session
-from .tools import run_tool
+from .tools import run_tool, ticket_allowed
 
 kb = KnowledgeBase(config.KB_DIR)
 provider = make_provider()
@@ -40,7 +40,8 @@ BASE_SYSTEM = """You are the customer support assistant for Acme Outfitters, an 
 Rules:
 - Answer only from the knowledge base excerpts below and from tool results. If neither covers the question, say so and offer to escalate to a human with create_ticket.
 - Use lookup_order before discussing any specific order, and check_refund_eligibility before promising a refund or cancellation.
-- If the customer asks for a human, is upset, or the issue needs manual handling, call create_ticket.
+- If the customer asks for a human or is clearly upset, call create_ticket right away. If they just accepted your offer of a specialist, call it too.
+- Messages like "stop", "wait" or "never mind" are not requests: acknowledge briefly and do not call any tool.
 - Never invent order details, tracking numbers, dates or policies.
 - Your only actions are the tools above. You cannot start returns, cancel orders, issue refunds or change accounts yourself: explain how the customer does it, or escalate with create_ticket. Never offer to do something you have no tool for.
 - Be warm, concise and concrete. Ask for the order number (format ORD-1234) when you need it."""
@@ -236,22 +237,44 @@ async def run_turn(session: Session, message: str, mode: str = "text") -> AsyncI
 
             # 3. Tools
             results = []
+            blocked_reason: str | None = None
             for fc in fcalls:
                 tool_sid = f"tool-{fc['id']}-{round_idx}"
                 tool_label = f"Calling {fc['name']}"
                 yield step(tool_sid, tool_label, "started")
                 yield ("tool_call", {"id": fc["id"], "name": fc["name"], "args": fc["args"]})
                 tt0 = time.perf_counter()
-                try:
-                    result, ok = await run_tool(fc["name"], fc["args"]), True
-                except Exception as e:  # tool errors are reported to the model, not fatal
-                    result, ok = {"error": str(e)}, False
+                allowed, why = (True, "")
+                if fc["name"] == "create_ticket":
+                    prev_answer = next((h["text"] for h in reversed(session.history) if h["role"] == "model"), "")
+                    allowed, why = ticket_allowed(message, prev_answer)
+                if not allowed:
+                    blocked_reason = why
+                    result, ok = {"blocked": True, "reason": why}, False
+                else:
+                    try:
+                        result, ok = await run_tool(fc["name"], fc["args"]), True
+                    except Exception as e:  # tool errors are reported to the model, not fatal
+                        result, ok = {"error": str(e)}, False
                 ms = round((time.perf_counter() - tt0) * 1000)
                 trace["tool_calls"].append({"id": fc["id"], "name": fc["name"], "args": fc["args"], "ok": ok, "result": result, "ms": ms})
                 yield step(tool_sid, tool_label, "completed" if ok else "failed")
                 yield ("tool_result", {"id": fc["id"], "name": fc["name"], "ok": ok, "result": result, "ms": ms})
                 results.append({"id": fc["id"], "name": fc["name"], "response": result})
             messages.append({"role": "tool", "results": results})
+
+            if blocked_reason:
+                # Guardrail: the escalation wasn't clearly requested. Answer deterministically instead of
+                # handing back to the model, which may otherwise claim the ticket was created anyway.
+                trace["guardrail"] = {"tool": "create_ticket", "reason": blocked_reason}
+                question = "Would you like me to connect you with a human support specialist?"
+                if answer_parts:
+                    question = " " + question
+                if trace["ttft_ms"] is None:
+                    trace["ttft_ms"] = _now_ms(t0)
+                answer_parts.append(question)
+                yield ("token", {"text": question})
+                break
 
         trace["status"] = "ok"
     except asyncio.CancelledError:
