@@ -31,6 +31,14 @@ export interface ToolCall {
   ms?: number;
 }
 
+export interface RetryInfo {
+  call_index?: number;
+  model: string;
+  reason: string;
+  next_model: string | null;
+  at_ms: number;
+}
+
 export interface DoneData {
   turn_id: string;
   status: "ok" | "aborted" | "error";
@@ -49,10 +57,12 @@ export type AgentEvent =
   | { event: "tool_call"; data: ToolCall }
   | { event: "tool_result"; data: ToolCall }
   | { event: "token"; data: { text: string } }
+  | { event: "retry"; data: RetryInfo }
   | {
       event: "usage";
       data: {
         call_index: number;
+        model: string;
         input_tokens: number;
         output_tokens: number;
         estimated: boolean;
@@ -78,6 +88,7 @@ export interface LlmCall {
   output_tokens: number;
   estimated: boolean;
   cost_usd: number;
+  retries?: RetryInfo[];
 }
 
 export interface Trace {
@@ -120,6 +131,8 @@ export interface ChatMessage {
   status: "streaming" | "done" | "aborted" | "error";
   steps: Step[];
   tools: ToolCall[];
+  retries?: RetryInfo[];
+  model?: string;
   retrieval?: RetrievalDoc[];
   turnId?: string;
   metrics?: DoneData;

@@ -14,7 +14,15 @@ GEMINI_API_KEY = os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")
 
 # "gemini" when a key is configured, otherwise the deterministic offline mock.
 LLM_PROVIDER = (os.getenv("LLM_PROVIDER") or ("gemini" if GEMINI_API_KEY else "mock")).lower()
-MODEL = os.getenv("GEMINI_MODEL", "gemini-2.5-flash")
+MODEL = os.getenv("GEMINI_MODEL", "gemini-3.8-flash")
+# Tried in order when the primary model is overloaded (503), rate-limited (429) or times out
+# before producing any output. Comma-separated; empty disables fallback.
+FALLBACK_MODELS = [
+    m.strip() for m in os.getenv("GEMINI_FALLBACK_MODELS", "gemini-3.6-flash,gemini-3.5-flash-lite").split(",") if m.strip()
+]
+LLM_TIMEOUT_S = float(os.getenv("LLM_TIMEOUT_S", "45"))
+# If a model hasn't produced its first chunk within this time, fail over to the next one.
+LLM_FIRST_CHUNK_TIMEOUT_S = float(os.getenv("LLM_FIRST_CHUNK_TIMEOUT_S", "15"))
 
 KB_DIR = Path(os.getenv("KB_DIR", BACKEND_DIR / "data" / "kb"))
 RETRIEVAL_TOP_K = int(os.getenv("RETRIEVAL_TOP_K", "3"))
@@ -26,6 +34,11 @@ CORS_ORIGINS = [o.strip() for o in os.getenv("CORS_ORIGINS", "http://localhost:3
 # USD per 1M tokens (input, output). Estimates only: override with PRICE_INPUT_PER_M / PRICE_OUTPUT_PER_M
 # when the published price for your model differs.
 PRICING_PER_M: dict[str, tuple[float, float]] = {
+    # Introductory rate through 2026-12-31; Google lists $1.50 / $7.50 from 2027-01-01.
+    "gemini-3.8-flash": (0.75, 3.75),
+    "gemini-3.7-flash": (0.75, 3.75),
+    "gemini-3.6-flash": (0.75, 3.75),
+    "gemini-3.5-flash-lite": (0.30, 2.50),
     "gemini-2.5-flash": (0.30, 2.50),
     "gemini-2.5-flash-lite": (0.10, 0.40),
     "gemini-2.5-pro": (1.25, 10.00),
@@ -36,7 +49,7 @@ def price_for(model: str) -> tuple[float, float]:
     env_in, env_out = os.getenv("PRICE_INPUT_PER_M"), os.getenv("PRICE_OUTPUT_PER_M")
     if env_in and env_out:
         return float(env_in), float(env_out)
-    return PRICING_PER_M.get(model, PRICING_PER_M["gemini-2.5-flash"])
+    return PRICING_PER_M.get(model, PRICING_PER_M["gemini-3.8-flash"])
 
 
 def estimate_cost(model: str, input_tokens: int, output_tokens: int) -> float:

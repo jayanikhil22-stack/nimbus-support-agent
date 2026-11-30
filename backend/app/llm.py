@@ -5,6 +5,8 @@
   {"type": "function_call", "id": str, "name": str, "args": dict}
   {"type": "usage", "input_tokens": int, "output_tokens": int, "estimated": bool}
   {"type": "raw", "content": Any}      # provider-native model turn, replayed on the next round
+  {"type": "model", "model": str}      # model about to be called (Gemini failover)
+  {"type": "retry", "model", "reason", "next_model"}  # a model failed before output; trying next_model
 
 Messages use a neutral format:
   {"role": "user", "text": str}
@@ -32,16 +34,46 @@ def estimate_tokens(text: str) -> int:
 # --------------------------------------------------------------------------- Gemini
 
 
-class GeminiProvider:
-    name = "gemini"
+def _short_error(e: Exception) -> str:
+    if isinstance(e, TimeoutError):
+        return f"no response within {config.LLM_FIRST_CHUNK_TIMEOUT_S:g}s"
+    code = getattr(e, "code", None)
+    status = getattr(e, "status", None)
+    if code:
+        return f"{code} {status or ''}".strip()
+    return type(e).__name__
 
-    def __init__(self, api_key: str, model: str):
+
+class GeminiProvider:
+    """Gemini with failover.
+
+    Before any output has streamed, a 503/5xx gets one quick retry on the primary model; 429 (quota),
+    404 (model retired) and timeouts/network errors move straight to the next model in
+    config.FALLBACK_MODELS. A model that failed is skipped for a cooldown so later turns don't pay the
+    same latency. Once output has started streaming, errors are raised (we can't un-send tokens).
+    """
+
+    name = "gemini"
+    COOLDOWN_S = {404: 3600.0}  # retired model: skip for an hour
+    DEFAULT_COOLDOWN_S = 300.0  # overloaded / rate-limited / timed out: skip for 5 minutes
+
+    def __init__(self, api_key: str, model: str, fallbacks: list[str] | None = None):
         from google import genai
-        from google.genai import types
+        from google.genai import errors, types
 
         self.types = types
+        self.errors = errors
         self.model = model
-        self.client = genai.Client(api_key=api_key)
+        self.models = [model] + [m for m in (fallbacks or []) if m != model]
+        self._cooldown_until: dict[str, float] = {}
+        # Retries are handled here (with failover), so turn the SDK's own retries off.
+        self.client = genai.Client(
+            api_key=api_key,
+            http_options=types.HttpOptions(
+                timeout=int(config.LLM_TIMEOUT_S * 1000),
+                retry_options=types.HttpRetryOptions(attempts=1),
+            ),
+        )
         self.tool = types.Tool(
             function_declarations=[
                 types.FunctionDeclaration(name=t["name"], description=t["description"], parameters_json_schema=t["parameters"])
@@ -70,6 +102,11 @@ class GeminiProvider:
                 out.append(t.Content(role="user", parts=parts))
         return out
 
+    def _failover_ok(self, e: Exception) -> bool:
+        if isinstance(e, self.errors.APIError):
+            return e.code in (404, 408, 429, 500, 502, 503, 504)
+        return not isinstance(e, (ValueError, TypeError, KeyError))  # timeouts / connection errors
+
     async def stream(self, system: str, messages: list[dict], docs: list[dict] | None = None) -> AsyncIterator[dict]:
         # docs are already rendered into `system`
         t = self.types
@@ -79,12 +116,57 @@ class GeminiProvider:
             automatic_function_calling=t.AutomaticFunctionCallingConfig(disable=True),
             temperature=0.3,
         )
+        contents = self._contents(messages)
+        loop = asyncio.get_running_loop()
+        now = loop.time()
+        candidates = [m for m in self.models if self._cooldown_until.get(m, 0) <= now] or self.models
+        last_err: Exception | None = None
+
+        for i, model in enumerate(candidates):
+            attempts = 2 if i == 0 else 1
+            for attempt in range(attempts):
+                yield {"type": "model", "model": model}
+                emitted = False
+                started = loop.time()
+                gen = self._stream_once(model, contents, cfg)
+                try:
+                    # Overloaded models can take a long time even to return their 503, so bound the wait
+                    # for the first chunk and fail over instead of leaving the user staring at a spinner.
+                    try:
+                        first = await asyncio.wait_for(gen.__anext__(), timeout=config.LLM_FIRST_CHUNK_TIMEOUT_S)
+                    except StopAsyncIteration:
+                        return
+                    emitted = True
+                    yield first
+                    async for ev in gen:
+                        yield ev
+                    self._cooldown_until.pop(model, None)
+                    return
+                except Exception as e:
+                    if emitted or not self._failover_ok(e):
+                        raise
+                    last_err = e
+                    code = getattr(e, "code", None)
+                    failed_fast = loop.time() - started < 3.0
+                    retry_same = attempt + 1 < attempts and code in (500, 502, 503, 504) and failed_fast
+                    nxt = model if retry_same else (candidates[i + 1] if i + 1 < len(candidates) else None)
+                    yield {"type": "retry", "model": model, "reason": _short_error(e), "next_model": nxt}
+                    if retry_same:
+                        await asyncio.sleep(1.0)
+                        continue
+                    self._cooldown_until[model] = loop.time() + self.COOLDOWN_S.get(code, self.DEFAULT_COOLDOWN_S)
+                    break
+                finally:
+                    await gen.aclose()
+        assert last_err is not None
+        raise last_err
+
+    async def _stream_once(self, model: str, contents: list[Any], cfg: Any) -> AsyncIterator[dict]:
+        t = self.types
         parts: list[Any] = []
         usage = None
         n_calls = 0
-        async for chunk in await self.client.aio.models.generate_content_stream(
-            model=self.model, contents=self._contents(messages), config=cfg
-        ):
+        async for chunk in await self.client.aio.models.generate_content_stream(model=model, contents=contents, config=cfg):
             if chunk.usage_metadata:
                 usage = chunk.usage_metadata
             cand = chunk.candidates[0] if chunk.candidates else None
@@ -110,6 +192,7 @@ class GeminiProvider:
                 "input_tokens": usage.prompt_token_count or 0,
                 "output_tokens": (usage.candidates_token_count or 0) + (usage.thoughts_token_count or 0),
                 "estimated": False,
+                "model": model,
             }
 
 
@@ -290,5 +373,5 @@ def make_provider() -> GeminiProvider | MockProvider:
     if config.LLM_PROVIDER == "gemini":
         if not config.GEMINI_API_KEY:
             raise RuntimeError("LLM_PROVIDER=gemini but GEMINI_API_KEY is not set")
-        return GeminiProvider(config.GEMINI_API_KEY, config.MODEL)
+        return GeminiProvider(config.GEMINI_API_KEY, config.MODEL, config.FALLBACK_MODELS)
     return MockProvider(config.MODEL)

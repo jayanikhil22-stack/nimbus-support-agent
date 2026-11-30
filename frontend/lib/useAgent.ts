@@ -62,6 +62,10 @@ function applyEvent(m: ChatMessage, ev: AgentEvent): ChatMessage {
       };
     case "token":
       return { ...m, text: m.text + ev.data.text };
+    case "retry":
+      return { ...m, retries: [...(m.retries ?? []), ev.data] };
+    case "usage":
+      return { ...m, model: ev.data.model };
     case "error":
       return { ...m, status: "error", error: ev.data.message };
     case "done":

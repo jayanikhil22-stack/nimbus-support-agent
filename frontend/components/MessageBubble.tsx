@@ -3,6 +3,7 @@
 import { useState } from "react";
 import type { ChatMessage, Step, ToolCall } from "@/lib/types";
 import { fmtCost, fmtMs, fmtTokens } from "@/lib/format";
+import { Markdown } from "./Markdown";
 import { BookIcon, CheckIcon, ChevronIcon, MicIcon, Spinner, WrenchIcon, XIcon } from "./icons";
 
 function StepRow({ step }: { step: Step }) {
@@ -85,6 +86,11 @@ export function MessageBubble({ msg, onShowTrace }: { msg: ChatMessage; onShowTr
             .map((s) => (
               <StepRow key={s.id} step={s} />
             ))}
+          {msg.retries?.map((r, i) => (
+            <li key={`retry-${i}`} className="pl-6 text-[11px] text-amber-600 dark:text-amber-400">
+              {r.model} unavailable ({r.reason}){r.next_model && r.next_model !== r.model ? ` → switched to ${r.next_model}` : " → retrying"}
+            </li>
+          ))}
           {msg.retrieval && msg.retrieval.length > 0 && (
             <li className="flex flex-wrap items-center gap-1 pl-6 text-[11px] text-zinc-400">
               <BookIcon width={12} height={12} />
@@ -107,8 +113,10 @@ export function MessageBubble({ msg, onShowTrace }: { msg: ChatMessage; onShowTr
       {(msg.text || streaming) && (
         <div className="max-w-[85%] self-start rounded-2xl rounded-bl-md bg-white px-4 py-2.5 text-[15px] leading-relaxed text-zinc-800 shadow-sm ring-1 ring-zinc-200 dark:bg-zinc-900 dark:text-zinc-100 dark:ring-zinc-800">
           {msg.mode === "voice" && <MicIcon width={12} height={12} className="mr-1.5 inline -translate-y-px text-zinc-400" />}
-          <span className="whitespace-pre-wrap">{msg.text}</span>
-          {streaming && <span className="ml-0.5 inline-block h-4 w-1.5 animate-pulse rounded-sm bg-indigo-500 align-middle" />}
+          <div className="[&>p:last-of-type]:inline">
+            <Markdown text={msg.text} />
+            {streaming && <span className="ml-0.5 inline-block h-4 w-1.5 animate-pulse rounded-sm bg-indigo-500 align-middle" />}
+          </div>
           {!msg.text && streaming && <span className="text-sm text-zinc-400">Working on it…</span>}
         </div>
       )}
@@ -135,6 +143,12 @@ export function MessageBubble({ msg, onShowTrace }: { msg: ChatMessage; onShowTr
           </span>
           <span>·</span>
           <span>{fmtCost(msg.metrics.cost_usd)}</span>
+          {msg.model && (
+            <>
+              <span>·</span>
+              <span>{msg.model}</span>
+            </>
+          )}
           <span className="underline decoration-dotted underline-offset-2">trace</span>
         </button>
       )}

@@ -79,6 +79,7 @@ function LlmCallView({ call }: { call: LlmCall }) {
     <div className="space-y-1.5 rounded-md bg-white p-2 ring-1 ring-zinc-200 dark:bg-zinc-950 dark:ring-zinc-800">
       <div className="flex flex-wrap gap-x-3 gap-y-0.5 text-[11px] tabular-nums text-zinc-500">
         <span className="font-semibold text-zinc-700 dark:text-zinc-200">Call #{call.index + 1}</span>
+        <span className="font-mono">{call.model}</span>
         <span>{fmtMs(call.latency_ms)}</span>
         <span>TTFT {fmtMs(call.ttft_ms)}</span>
         <span>
@@ -86,6 +87,15 @@ function LlmCallView({ call }: { call: LlmCall }) {
         </span>
         <span>{fmtCost(call.cost_usd)}</span>
       </div>
+      {call.retries && call.retries.length > 0 && (
+        <ul className="space-y-0.5 text-[11px] text-amber-600 dark:text-amber-400">
+          {call.retries.map((r, i) => (
+            <li key={i}>
+              +{fmtMs(r.at_ms)} {r.model}: {r.reason} → {r.next_model ?? "gave up"}
+            </li>
+          ))}
+        </ul>
+      )}
       <Section title="System prompt">
         <Pre>{call.system}</Pre>
       </Section>

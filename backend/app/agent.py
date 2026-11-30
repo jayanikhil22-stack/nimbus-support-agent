@@ -8,7 +8,8 @@ Event types yielded by `run_turn` (each is `(event_name, data_dict)`):
   tool_call    {id, name, args}
   tool_result  {id, name, ok, result, ms}
   token        {text}
-  usage        {call_index, input_tokens, output_tokens, estimated, latency_ms, ttft_ms, cost_usd}
+  retry        {call_index, model, reason, next_model, at_ms}   (model failover before any output)
+  usage        {call_index, model, input_tokens, output_tokens, estimated, latency_ms, ttft_ms, cost_usd}
   trace        <full trace object, see _new_trace>
   error        {message}
   done         {turn_id, status, latency_ms, ttft_ms, input_tokens, output_tokens, cost_usd}
@@ -41,6 +42,7 @@ Rules:
 - Use lookup_order before discussing any specific order, and check_refund_eligibility before promising a refund or cancellation.
 - If the customer asks for a human, is upset, or the issue needs manual handling, call create_ticket.
 - Never invent order details, tracking numbers, dates or policies.
+- Your only actions are the tools above. You cannot start returns, cancel orders, issue refunds or change accounts yourself: explain how the customer does it, or escalate with create_ticket. Never offer to do something you have no tool for.
 - Be warm, concise and concrete. Ask for the order number (format ORD-1234) when you need it."""
 
 VOICE_SYSTEM = """
@@ -154,6 +156,7 @@ async def run_turn(session: Session, message: str, mode: str = "text") -> AsyncI
                 "output_tokens": 0,
                 "estimated": True,
                 "cost_usd": 0.0,
+                "retries": [],
             }
             trace["llm_calls"].append(call)
             fcalls: list[dict] = []
@@ -176,6 +179,13 @@ async def run_turn(session: Session, message: str, mode: str = "text") -> AsyncI
                         call["ttft_ms"] = round((time.perf_counter() - call_t0) * 1000)
                     fcalls.append(ev)
                     call["function_calls"].append({k: ev[k] for k in ("id", "name", "args")})
+                elif ev["type"] == "model":
+                    call["model"] = trace["model"] = ev["model"]
+                elif ev["type"] == "retry":
+                    r = {k: ev[k] for k in ("model", "reason", "next_model")}
+                    r["at_ms"] = round((time.perf_counter() - call_t0) * 1000)
+                    call["retries"].append(r)
+                    yield ("retry", {"call_index": round_idx, **r})
                 elif ev["type"] == "raw":
                     raw = ev["content"]
                 elif ev["type"] == "usage":
@@ -191,7 +201,8 @@ async def run_turn(session: Session, message: str, mode: str = "text") -> AsyncI
             call["input_tokens"] = usage["input_tokens"]
             call["output_tokens"] = usage["output_tokens"]
             call["estimated"] = usage["estimated"]
-            call["cost_usd"] = config.estimate_cost(config.MODEL, usage["input_tokens"], usage["output_tokens"])
+            call["model"] = usage.get("model", call["model"])
+            call["cost_usd"] = config.estimate_cost(call["model"], usage["input_tokens"], usage["output_tokens"])
             trace["input_tokens"] += call["input_tokens"]
             trace["output_tokens"] += call["output_tokens"]
             trace["cost_usd"] = round(trace["cost_usd"] + call["cost_usd"], 8)
@@ -204,6 +215,7 @@ async def run_turn(session: Session, message: str, mode: str = "text") -> AsyncI
                 "usage",
                 {
                     "call_index": round_idx,
+                    "model": call["model"],
                     "input_tokens": call["input_tokens"],
                     "output_tokens": call["output_tokens"],
                     "estimated": call["estimated"],
@@ -255,18 +267,22 @@ async def run_turn(session: Session, message: str, mode: str = "text") -> AsyncI
                 s.pop("_t")
                 s["status"] = "aborted" if trace["status"] == "aborted" else "failed"
         for c in trace["llm_calls"]:
-            if c["latency_ms"] is None:  # call cut off mid-stream: no usage reported, so estimate what was consumed
+            if c["latency_ms"] is None:  # call never finished
                 start = next((s["start_ms"] for s in trace["steps"] if s["id"] == f"llm-{c['index']}"), 0)
                 c["latency_ms"] = _now_ms(t0) - start
+                if trace["status"] != "aborted":
+                    continue  # rejected/failed request: nothing billed, leave tokens at 0
+                # cut off mid-stream by the client: no usage reported, so estimate what was consumed
                 prompt = c["system"] + "".join(str(m.get("text") or m.get("results") or "") for m in c["messages"])
                 c["input_tokens"] = estimate_tokens(prompt)
                 c["output_tokens"] = estimate_tokens(c["response_text"]) if c["response_text"] else 0
                 c["estimated"] = True
-                c["cost_usd"] = config.estimate_cost(config.MODEL, c["input_tokens"], c["output_tokens"])
+                c["cost_usd"] = config.estimate_cost(c["model"], c["input_tokens"], c["output_tokens"])
                 trace["input_tokens"] += c["input_tokens"]
                 trace["output_tokens"] += c["output_tokens"]
                 trace["cost_usd"] = round(trace["cost_usd"] + c["cost_usd"], 8)
                 trace["tokens_estimated"] = True
+        trace["pricing_per_m"] = dict(zip(("input", "output"), config.price_for(trace["model"])))
         trace["latency_ms"] = _now_ms(t0)
         answer = "".join(answer_parts).strip()
         trace["answer"] = answer
