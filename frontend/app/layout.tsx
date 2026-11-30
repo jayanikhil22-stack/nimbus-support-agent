@@ -13,8 +13,8 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "Acme Support Agent",
-  description: "Streaming customer-support agent with voice mode and observability",
+  title: "Nimbus Support Agent",
+  description: "Customer support AI agent: streaming chat and voice, vector RAG with guardrails, multi-step tools, observability",
 };
 
 export default function RootLayout({ children }: LayoutProps<"/">) {

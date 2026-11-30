@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useReducer, useRef, useState, useSyncExternalStore } from "react";
 import { readSSE } from "./sse";
-import type { AgentEvent, ChatMessage, Health, Mode, Trace } from "./types";
+import type { AgentEvent, ChatMessage, CustomerState, DemoCustomer, Health, Mode, Trace } from "./types";
 
 export const API_BASE = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
 const SESSION_KEY = "support-agent.session-id";
@@ -52,9 +52,20 @@ function applyEvent(m: ChatMessage, ev: AgentEvent): ChatMessage {
       return { ...m, steps };
     }
     case "retrieval":
-      return { ...m, retrieval: ev.data.docs };
+      return { ...m, retrieval: ev.data };
     case "tool_call":
       return { ...m, tools: [...m.tools, ev.data] };
+    case "tool_retry":
+      return {
+        ...m,
+        tools: m.tools.map((t) =>
+          t.id === ev.data.id && t.name === ev.data.name && t.result === undefined
+            ? { ...t, retries: [...(t.retries ?? []), ev.data] }
+            : t,
+        ),
+      };
+    case "guardrail":
+      return { ...m, guardrails: [...(m.guardrails ?? []), ev.data] };
     case "tool_result":
       return {
         ...m,
@@ -111,6 +122,13 @@ export function useAgent() {
   const [busy, setBusy] = useState(false);
   const [health, setHealth] = useState<Health | null>(null);
   const [backendError, setBackendError] = useState<string | null>(null);
+  const [customer, setCustomer] = useState<CustomerState | null>(null);
+  const [demoCustomers, setDemoCustomers] = useState<DemoCustomer[]>([]);
+  const [chaos, setChaos] = useState(false);
+  const chaosRef = useRef(false);
+  useEffect(() => {
+    chaosRef.current = chaos;
+  }, [chaos]);
   const ctrlRef = useRef<AbortController | null>(null);
   const busyRef = useRef(false);
 
@@ -135,13 +153,18 @@ export function useAgent() {
           setHealth(await h.json());
           setBackendError(null);
         }
+        fetch(`${API_BASE}/demo/customers`)
+          .then((r) => (r.ok ? r.json() : []))
+          .then((d) => !cancelled && setDemoCustomers(d))
+          .catch(() => {});
       } catch {
         if (!cancelled) setBackendError(`Can't reach the backend at ${API_BASE}. Is it running?`);
         return;
       }
       const res = await fetch(`${API_BASE}/sessions/${sessionId}`);
       if (cancelled || !res.ok) return;
-      const s: { messages: Array<{ role: "user" | "model"; text: string; mode: Mode }> } = await res.json();
+      const s: { messages: Array<{ role: "user" | "model"; text: string; mode: Mode }>; state?: CustomerState } = await res.json();
+      setCustomer(s.state ?? null);
       dispatch({
         type: "reset",
         messages: s.messages.map((m) => ({
@@ -180,13 +203,14 @@ export function useAgent() {
         const res = await fetch(`${API_BASE}/chat`, {
           method: "POST",
           headers: { "Content-Type": "application/json", Accept: "text/event-stream" },
-          body: JSON.stringify({ session_id: sessionId, message: text.trim(), mode }),
+          body: JSON.stringify({ session_id: sessionId, message: text.trim(), mode, chaos: chaosRef.current }),
           signal: ctrl.signal,
         });
         if (!res.ok) throw new Error(`HTTP ${res.status}: ${await res.text()}`);
         for await (const ev of readSSE(res)) {
           dispatch({ type: "event", id: asstId, ev });
           opts.onEvent?.(ev);
+          if (ev.event === "state") setCustomer(ev.data);
           if (ev.event === "trace") {
             const t = ev.data;
             setTraces((prev) => [...prev.filter((p) => p.turn_id !== t.turn_id), t]);
@@ -212,10 +236,14 @@ export function useAgent() {
     ctrlRef.current?.abort();
     dispatch({ type: "reset", messages: [] });
     setTraces([]);
+    setCustomer(null);
     writeSessionId(newSessionId());
   }, []);
 
-  return { sessionId, messages, traces, busy, busyRef, health, backendError, send, abort, newSession, refreshTraces };
+  return {
+    sessionId, messages, traces, busy, busyRef, health, backendError, send, abort, newSession, refreshTraces,
+    customer, demoCustomers, chaos, setChaos,
+  };
 }
 
 export type Agent = ReturnType<typeof useAgent>;

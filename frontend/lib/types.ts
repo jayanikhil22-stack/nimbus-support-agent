@@ -18,8 +18,52 @@ export interface RetrievalDoc {
   title: string;
   source: string;
   score: number;
+  used?: boolean;
+  tiers?: string[];
   snippet?: string;
   text?: string;
+}
+
+export interface RetrievalInfo {
+  query: string;
+  method: "vector" | "bm25";
+  tiers: string[];
+  confidence: number;
+  confidence_label: "high" | "medium" | "low";
+  threshold: number;
+  fallback_reason?: string | null;
+  docs: RetrievalDoc[];
+}
+
+export interface CustomerState {
+  verified: boolean;
+  customer_id: string | null;
+  name: string | null;
+  company: string | null;
+  tier: string | null;
+  contract_status: string | null;
+  checked: string[];
+}
+
+export interface ToolRetry {
+  attempt: number;
+  max_attempts?: number;
+  error: string;
+  retry_in_ms: number;
+}
+
+export interface Guardrail {
+  type: "low_confidence" | "ticket_blocked" | "ungrounded";
+  detail: Record<string, unknown>;
+}
+
+export interface DemoCustomer {
+  customer_id: string;
+  name: string;
+  email: string;
+  pin: string;
+  tier: string;
+  scenario: string;
 }
 
 export interface ToolCall {
@@ -29,6 +73,8 @@ export interface ToolCall {
   ok?: boolean;
   result?: unknown;
   ms?: number;
+  attempts?: number;
+  retries?: ToolRetry[];
 }
 
 export interface RetryInfo {
@@ -53,7 +99,10 @@ export interface DoneData {
 export type AgentEvent =
   | { event: "session"; data: { session_id: string; turn_id: string; provider: string; model: string; mode: Mode } }
   | { event: "step"; data: Step }
-  | { event: "retrieval"; data: { query: string; docs: RetrievalDoc[] } }
+  | { event: "retrieval"; data: RetrievalInfo }
+  | { event: "state"; data: CustomerState }
+  | { event: "tool_retry"; data: ToolRetry & { id: string; name: string } }
+  | { event: "guardrail"; data: Guardrail }
   | { event: "tool_call"; data: ToolCall }
   | { event: "tool_result"; data: ToolCall }
   | { event: "token"; data: { text: string } }
@@ -101,7 +150,19 @@ export interface Trace {
   started_at: string;
   user_message: string;
   status: "running" | "ok" | "aborted" | "error";
-  retrieval: { query: string; docs: RetrievalDoc[] } | null;
+  retrieval: RetrievalInfo | null;
+  guardrails: Guardrail[];
+  grounding: {
+    support: number;
+    content_words: number;
+    unsupported_terms: string[];
+    unsupported_numbers: string[];
+    unsourced_question_terms: string[];
+    refusal: boolean;
+    flagged: boolean;
+  } | null;
+  state_before: CustomerState;
+  state_after: CustomerState | null;
   llm_calls: LlmCall[];
   tool_calls: ToolCall[];
   steps: Step[];
@@ -120,7 +181,11 @@ export interface Health {
   provider: string;
   model: string;
   pricing_per_m: { input: number; output: number };
+  fallback_models: string[];
   kb_chunks: number;
+  retrieval: "vector" | "bm25";
+  retrieval_note: string | null;
+  rag_threshold: number | null;
 }
 
 export interface ChatMessage {
@@ -133,7 +198,8 @@ export interface ChatMessage {
   tools: ToolCall[];
   retries?: RetryInfo[];
   model?: string;
-  retrieval?: RetrievalDoc[];
+  retrieval?: RetrievalInfo;
+  guardrails?: Guardrail[];
   turnId?: string;
   metrics?: DoneData;
   error?: string;

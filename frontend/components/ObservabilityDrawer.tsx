@@ -141,7 +141,9 @@ function TraceCard({ trace, index, focused }: { trace: Trace; index: number; foc
           <span>{fmtCost(trace.cost_usd)}</span>
           <span>
             {trace.llm_calls.length} LLM · {trace.tool_calls.length} tool
+            {trace.tool_calls.some((t) => (t.attempts ?? 1) > 1) ? " (retried)" : ""}
           </span>
+          {trace.guardrails?.length > 0 && <span className="text-amber-600 dark:text-amber-400">🛡 {trace.guardrails.map((g) => g.type).join(", ")}</span>}
         </div>
       </button>
       {open && (
@@ -149,20 +151,36 @@ function TraceCard({ trace, index, focused }: { trace: Trace; index: number; foc
           <Section title="Latency waterfall" defaultOpen>
             <Waterfall trace={trace} />
           </Section>
+          {trace.guardrails?.length > 0 && (
+            <Section title={`Guardrails (${trace.guardrails.length})`} defaultOpen>
+              <Pre>{JSON.stringify(trace.guardrails, null, 2)}</Pre>
+            </Section>
+          )}
           {trace.retrieval && (
-            <Section title={`Retrieval (${trace.retrieval.docs.length})`}>
+            <Section title={`Retrieval · ${trace.retrieval.method === "vector" ? "Qdrant cosine" : "BM25 fallback"} · ${trace.retrieval.confidence_label}`}>
               <div className="space-y-1.5">
+                <p className="text-[11px] text-zinc-500">
+                  top {trace.retrieval.confidence.toFixed(3)} · threshold {trace.retrieval.threshold} · tiers {trace.retrieval.tiers.join(", ")}
+                  {trace.retrieval.fallback_reason ? ` · ${trace.retrieval.fallback_reason}` : ""}
+                </p>
                 {trace.retrieval.docs.length === 0 && <p className="text-xs text-zinc-400">No passages matched.</p>}
                 {trace.retrieval.docs.map((d) => (
-                  <div key={d.id} className="text-[11px]">
+                  <div key={d.id} className={`text-[11px] ${d.used ? "" : "opacity-50"}`}>
                     <div className="flex justify-between gap-2">
                       <span className="font-medium text-zinc-700 dark:text-zinc-200">{d.title}</span>
-                      <span className="tabular-nums text-zinc-400">BM25 {d.score.toFixed(2)}</span>
+                      <span className="shrink-0 tabular-nums text-zinc-400">
+                        {d.score.toFixed(3)} {d.used ? "✓ used" : "✗ below threshold"}
+                      </span>
                     </div>
                     <p className="line-clamp-2 text-zinc-500">{d.text}</p>
                   </div>
                 ))}
               </div>
+            </Section>
+          )}
+          {trace.grounding && (
+            <Section title={`Answer verification · ${trace.grounding.flagged ? "flagged" : "passed"} · ${Math.round(trace.grounding.support * 100)}% supported`}>
+              <Pre>{JSON.stringify(trace.grounding, null, 2)}</Pre>
             </Section>
           )}
           {trace.llm_calls.length > 0 && (
@@ -177,6 +195,11 @@ function TraceCard({ trace, index, focused }: { trace: Trace; index: number; foc
           {trace.tool_calls.length > 0 && (
             <Section title={`Tool calls (${trace.tool_calls.length})`}>
               <Pre>{JSON.stringify(trace.tool_calls, null, 2)}</Pre>
+            </Section>
+          )}
+          {trace.state_after && (
+            <Section title="Customer state after turn">
+              <Pre>{JSON.stringify(trace.state_after, null, 2)}</Pre>
             </Section>
           )}
           {trace.error && <Pre>{trace.error}</Pre>}
@@ -198,6 +221,8 @@ export function ObservabilityDrawer({
   health,
   sessionId,
   focusTurnId,
+  chaos,
+  onChaosChange,
 }: {
   open: boolean;
   onClose: () => void;
@@ -206,6 +231,8 @@ export function ObservabilityDrawer({
   health: Health | null;
   sessionId: string | null;
   focusTurnId: string | null;
+  chaos: boolean;
+  onChaosChange: (v: boolean) => void;
 }) {
   const stats = useMemo(() => {
     const done = traces.filter((t) => t.status !== "running");
@@ -257,12 +284,21 @@ export function ObservabilityDrawer({
         <Stat label="Est. cost" value={fmtCost(stats.cost)} />
       </div>
 
+      <label className="mx-4 mb-2 flex cursor-pointer items-start gap-2 rounded-lg border border-zinc-200 px-3 py-2 text-xs dark:border-zinc-800">
+        <input type="checkbox" className="mt-0.5" checked={chaos} onChange={(e) => onChaosChange(e.target.checked)} />
+        <span>
+          <span className="font-medium text-zinc-700 dark:text-zinc-200">Simulate tool failures</span>
+          <span className="block text-zinc-400">The first attempt of every tool call times out, to show retries and fallback states.</span>
+        </span>
+      </label>
+
       <div className="px-4 pb-2 text-[10px] text-zinc-400">
         session <code className="font-mono">{sessionId?.slice(0, 12) ?? "…"}</code>
         {health && (
           <>
             {" "}
             · {health.provider === "mock" ? "mock LLM (no API key)" : health.provider} · {health.model}
+            {health.fallback_models?.length ? ` → ${health.fallback_models.join(" → ")}` : ""} · retrieval {health.retrieval}
           </>
         )}
       </div>

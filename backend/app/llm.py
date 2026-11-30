@@ -24,7 +24,7 @@ from datetime import date
 from typing import Any, AsyncIterator
 
 from . import config
-from .tools import TOOL_SPECS, normalize_order_id
+from .tools import TOOL_SPECS
 
 
 def estimate_tokens(text: str) -> int:
@@ -107,8 +107,9 @@ class GeminiProvider:
             return e.code in (404, 408, 429, 500, 502, 503, 504)
         return not isinstance(e, (ValueError, TypeError, KeyError))  # timeouts / connection errors
 
-    async def stream(self, system: str, messages: list[dict], docs: list[dict] | None = None) -> AsyncIterator[dict]:
-        # docs are already rendered into `system`
+    async def stream(self, system: str, messages: list[dict], docs: list[dict] | None = None,
+                     state: dict | None = None) -> AsyncIterator[dict]:
+        # docs and session state are already rendered into `system`
         t = self.types
         cfg = t.GenerateContentConfig(
             system_instruction=system,
@@ -198,39 +199,46 @@ class GeminiProvider:
 
 # --------------------------------------------------------------------------- Mock
 
-_STRICT_ORDER_RE = re.compile(r"\bORD[-\s]?(\d{4})\b|\border\s*(?:number|no\.?|#)?\s*#?(\d{4})\b|#(\d{4})\b", re.I)
-_REFUND = re.compile(r"refund|return|money back|send (it )?back|cancel", re.I)
-_HUMAN = re.compile(r"\bhuman\b|\bperson\b|real agent|representative|escalat|complain|ticket|speak (to|with)|talk (to|with)", re.I)
-_STATUS = re.compile(r"where|status|track|shipped|arriv|deliver|order", re.I)
-_ANGRY = re.compile(r"angry|furious|ridiculous|unacceptable|terrible|worst|urgent|asap", re.I)
+_EMAIL = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
+_PIN = re.compile(r"(?<![\d$.])(\d{4})(?![\d%])")
+_HUMAN = re.compile(r"\bhuman\b|\bperson\b|real agent|representative|escalat|complain|ticket|speak (to|with)|talk (to|with)|account team", re.I)
+_ANGRY = re.compile(r"ridiculous|unacceptable|furious|terrible|worst|urgent|asap", re.I)
 _GREETING = re.compile(r"^\s*(hi|hello|hey|good (morning|afternoon|evening))\b[\s!.?]*$", re.I)
 _THANKS = re.compile(r"^\s*(thanks|thank you|thx|cheers)\b", re.I)
+_INTENTS: list[tuple[str, re.Pattern[str]]] = [
+    ("credit", re.compile(r"credit|downtime|outage|uptime|compensat", re.I)),
+    ("seats", re.compile(r"\bseats?\b|licen[cs]es?|more users|add \d+ (users|people)", re.I)),
+    ("mfa", re.compile(r"\bmfa\b|2fa|two[- ]factor|authenticator|lost (my )?phone", re.I)),
+    ("billing_cycle", re.compile(r"annual|yearly|billing cycle|switch to (monthly|annual)", re.I)),
+    ("upgrade", re.compile(r"upgrade|move to enterprise", re.I)),
+    ("plan", re.compile(r"my (plan|subscription|account|contract)|which plan|what plan|renewal|my tier", re.I)),
+]
+_ACTION_FOR = {
+    "credit": "issue_service_credit", "seats": "add_seats", "mfa": "reset_mfa",
+    "billing_cycle": "change_billing_cycle", "upgrade": "open_upgrade_request",
+}
 
 
-def find_order_id(text: str) -> str | None:
-    m = _STRICT_ORDER_RE.search(text)
-    if not m:
-        return None
-    return normalize_order_id(next(g for g in m.groups() if g))
+def _intent(text: str) -> str | None:
+    return next((name for name, rx in _INTENTS if rx.search(text)), None)
+
+
+def _sentences(text: str, n: int) -> str:
+    return " ".join(re.split(r"(?<=[.!?])\s+", text.strip())[:n])
 
 
 def _human_date(iso: str | None) -> str:
     if not iso:
         return "unknown"
     d = date.fromisoformat(iso)
-    return d.strftime("%A, %B ") + str(d.day)
-
-
-def _sentences(text: str, n: int) -> str:
-    parts = re.split(r"(?<=[.!?])\s+", text.strip())
-    return " ".join(parts[:n])
+    return d.strftime("%B ") + str(d.day)
 
 
 class MockProvider:
-    """Deterministic stand-in for an LLM: rule-based tool planning + grounded answers from retrieved docs.
+    """Deterministic stand-in for an LLM: rule-based planning over the same tools, grounded answers.
 
-    It exercises the same agent loop, streaming, tool chain and tracing as the real provider, so the
-    whole app runs without an API key.
+    It drives the same agent loop, tool chain, streaming and tracing as Gemini, so the whole app runs
+    without an API key. It is intentionally simple: it covers the demo flows, not open conversation.
     """
 
     name = "mock"
@@ -238,24 +246,26 @@ class MockProvider:
     def __init__(self, model: str):
         self.model = model
 
-    async def stream(self, system: str, messages: list[dict], docs: list[dict] | None = None) -> AsyncIterator[dict]:
+    async def stream(self, system: str, messages: list[dict], docs: list[dict] | None = None,
+                     state: dict | None = None) -> AsyncIterator[dict]:
         await asyncio.sleep(random.uniform(0.25, 0.55))  # time-to-first-token
+        state = state or {}
         last_user = max(i for i, m in enumerate(messages) if m["role"] == "user")
-        user_text = messages[last_user]["text"]
-        this_turn = messages[last_user + 1 :]
+        text = messages[last_user]["text"]
+        prior_user = [m["text"] for m in messages[:last_user] if m["role"] == "user"]
         results: dict[str, dict] = {}
-        for m in this_turn:
+        for m in messages[last_user + 1 :]:
             if m["role"] == "tool":
                 for r in m["results"]:
                     results[r["name"]] = r["response"]
 
-        call = self._plan(user_text, messages[:last_user], results)
+        call = self._plan(text, prior_user, results, state)
         if call:
             name, args = call
             yield {"type": "function_call", "id": f"call_{len(results) + 1}", "name": name, "args": args}
             out_text = json.dumps({"name": name, "args": args})
         else:
-            out_text = self._answer(user_text, messages[:last_user], results, docs or [], voice="VOICE MODE" in system)
+            out_text = self._answer(text, prior_user, results, state, docs or [], voice="VOICE MODE" in system)
             for word in re.findall(r"\S+\s*", out_text):
                 yield {"type": "text", "text": word}
                 await asyncio.sleep(random.uniform(0.012, 0.035))
@@ -263,110 +273,102 @@ class MockProvider:
         prompt_chars = len(system) + sum(len(json.dumps(m, default=str)) for m in messages)
         yield {"type": "usage", "input_tokens": estimate_tokens("x" * prompt_chars), "output_tokens": estimate_tokens(out_text), "estimated": True}
 
-    # ---- planning
-    def _order_id(self, user_text: str, history: list[dict]) -> str | None:
-        oid = find_order_id(user_text)
-        if oid:
-            return oid
-        for m in reversed(history):
-            oid = find_order_id(m.get("text") or "")
-            if oid:
-                return oid
+    def _current_intent(self, text: str, prior_user: list[str]) -> str | None:
+        # a message that only carries credentials continues the previous request
+        if _intent(text):
+            return _intent(text)
+        if _EMAIL.search(text) and prior_user:
+            return _intent(prior_user[-1])
         return None
 
-    def _plan(self, text: str, history: list[dict], results: dict) -> tuple[str, dict] | None:
-        if _HUMAN.search(text) and "create_ticket" not in results:
-            oid = self._order_id(text, history)
-            return (
-                "create_ticket",
-                {
-                    "subject": f"Customer requested a specialist{f' about {oid}' if oid else ''}",
-                    "description": text,
-                    "priority": "high" if _ANGRY.search(text) else "normal",
-                },
-            )
+    def _plan(self, text: str, prior_user: list[str], results: dict, state: dict) -> tuple[str, dict] | None:
         if "create_ticket" in results:
             return None
-        explicit = find_order_id(text)
-        oid = self._order_id(text, history)
-        wants_refund = bool(_REFUND.search(text))
-        if oid and (explicit or wants_refund or _STATUS.search(text)) and "lookup_order" not in results:
-            return ("lookup_order", {"order_id": oid})
-        if (
-            oid
-            and wants_refund
-            and results.get("lookup_order", {}).get("found")
-            and "check_refund_eligibility" not in results
-        ):
-            return ("check_refund_eligibility", {"order_id": oid})
+        if _HUMAN.search(text) or _ANGRY.search(text):
+            return ("create_ticket", {"subject": "Customer asked for a specialist", "description": text,
+                                      "priority": "high" if _ANGRY.search(text) else "normal"})
+        intent = self._current_intent(text, prior_user)
+        if not state.get("verified"):
+            email, pin = _EMAIL.search(text), _PIN.search(_EMAIL.sub(" ", text))
+            if email and pin and "verify_identity" not in results:
+                return ("verify_identity", {"email": email.group(0), "pin": pin.group(1)})
+            return None
+        if intent is None:
+            return None
+        checked = state.get("checked", [])
+        if "subscription" not in checked and "get_subscription" not in results:
+            return ("get_subscription", {})
+        contract = results.get("check_contract_status")
+        if "contract" not in checked and contract is None:
+            return ("check_contract_status", {})
+        if contract and contract.get("degraded"):
+            return None
+        request = text if _intent(text) else (prior_user[-1] if prior_user else text)  # the ask, not the credentials
+        request = _PIN.sub(" ", _EMAIL.sub(" ", request)).strip()
+        if intent != "plan" and "get_tier_docs" not in results:
+            return ("get_tier_docs", {"topic": request})
+        action = _ACTION_FOR.get(intent)
+        if action and "execute_action" not in results:
+            args: dict[str, Any] = {"action": action, "reason": request[:200]}
+            if action == "add_seats":
+                n = re.search(r"\b(\d{1,3})\b", request)
+                args["seats"] = int(n.group(1)) if n else 5
+            if action == "change_billing_cycle":
+                args["billing_cycle"] = "monthly" if re.search(r"monthly", text, re.I) else "annual"
+            return ("execute_action", args)
         return None
 
-    # ---- answering
-    def _answer(self, text: str, history: list[dict], results: dict, docs: list[dict], voice: bool) -> str:
+    def _answer(self, text: str, prior_user: list[str], results: dict, state: dict, docs: list[dict], voice: bool) -> str:
         if t := results.get("create_ticket"):
-            return (
-                f"I've escalated this to a support specialist. Your ticket number is {t['ticket_id']} "
-                f"({t['priority']} priority), and you'll get an email reply within {t['first_response_sla_hours']} hours."
-            )
-        out: list[str] = []
-        order = results.get("lookup_order")
-        refund = results.get("check_refund_eligibility")
-        if order is not None and (refund is None or not order.get("found")):
-            if not order.get("found"):
-                return (
-                    f"I couldn't find an order with the ID {order['order_id']}. Could you double-check it? "
-                    "Order numbers look like ORD-1234 and are in your confirmation email."
-                )
-            items = " and ".join(order["items"])
-            status = order["status"]
-            if status == "shipped":
-                out.append(
-                    f"Your order {order['order_id']} ({items}) has shipped with {order['carrier']}"
-                    f" and should arrive by {_human_date(order['estimated_delivery'])}."
-                )
-                if not voice:
-                    out.append(f"The tracking number is {order['tracking_number']}.")
-            elif status == "delivered":
-                out.append(f"Your order {order['order_id']} ({items}) was delivered on {_human_date(order['delivered_on'])}.")
-            else:
-                out.append(
-                    f"Your order {order['order_id']} ({items}) is still being prepared at our warehouse and should arrive by "
-                    f"{_human_date(order['estimated_delivery'])}."
-                )
-        if refund is not None:
-            if refund.get("eligible") and refund.get("action") == "cancel":
-                out.append("Good news: it hasn't shipped yet, so I can cancel it for a full refund. Would you like me to go ahead?")
-            elif refund.get("eligible"):
-                out.append(
-                    f"It's eligible for a full refund of ${refund['refund_amount_usd']:.2f} if you start the return by "
-                    f"{_human_date(refund['return_by'])}. Start it from the Orders page and we'll email a prepaid label; "
-                    "the refund lands 5 to 7 business days after we receive it."
-                )
-            else:
-                out.append(f"Unfortunately it isn't eligible for a refund: {refund['reason'].rstrip('.')}.")
-                if refund.get("alternative"):
-                    out.append(refund["alternative"])
-        if out:
-            return " ".join(out)
-
+            if t.get("blocked"):
+                return "Would you like me to connect you with a human support specialist?"
+            return (f"I've escalated this to a specialist. Your ticket is {t['ticket_id']} ({t['priority']} priority); "
+                    f"expect a first response within {t['first_response_hours']} hours.")
+        v = results.get("verify_identity")
+        if v is not None and not v.get("verified"):
+            if v.get("reason") == "locked":
+                return "Verification is locked for 30 minutes after too many failed attempts. Please try again later."
+            return "Those details don't match our records. Please check the email and PIN and try again." + (
+                f" You have {v['attempts_left']} attempts left." if v.get("attempts_left") else "")
+        intent = self._current_intent(text, prior_user)
+        if not state.get("verified"):
+            if intent:
+                return "I can help with that. First I need to verify you: what's your account email and the 4-digit support PIN from Settings, Security?"
+        contract = results.get("check_contract_status")
+        if contract and contract.get("degraded"):
+            return ("I couldn't reach our contract system just now, so I can't confirm your contract or make account changes. "
+                    "Please try again shortly, or I can connect you with a specialist.")
+        act = results.get("execute_action")
+        if act:
+            if act.get("status") == "denied":
+                return f"I can't do that: {act['reason']}"
+            if act.get("status") == "completed":
+                a = act["action"]
+                msg = {
+                    "issue_service_credit": f"Done: I've applied a ${act.get('amount_usd', 0):.2f} service credit to your next invoice.",
+                    "add_seats": f"Done: I've added {act.get('seats_added')} seats, so you now have {act.get('new_total_seats')}.",
+                    "reset_mfa": "Done: I've reset two-factor authentication. Sign in and enrol a new authenticator.",
+                    "change_billing_cycle": f"Done: your billing cycle is now {act.get('billing_cycle')}, effective {act.get('effective')}.",
+                    "open_upgrade_request": f"Done: I've opened an upgrade request. {act.get('next_step', '')}",
+                }[a]
+                return msg + f" Confirmation {act['confirmation']}."
+            return f"That didn't go through: {act.get('error', 'unknown error')}"
+        sub = results.get("get_subscription")
+        if intent == "plan" and sub:
+            c = contract or {}
+            return (f"You're on the {sub['tier'].title()} plan with {sub['seats']} seats ({sub['seats_used']} in use), billed "
+                    f"{sub['billing_cycle'] or 'n/a'}, renewing {_human_date(sub['renewal_date'])}. Contract status: {c.get('status', 'unknown')}.")
+        if v is not None and v.get("verified"):
+            return f"Thanks, {v['name']}, you're verified. How can I help with the {v['company']} workspace?"
+        tier_docs = results.get("get_tier_docs")
+        pool = (tier_docs or {}).get("docs") or docs
         if _GREETING.match(text):
-            return "Hi! I'm the Acme Outfitters support assistant. I can track orders, check refunds, and answer questions about shipping, returns, and warranties. How can I help?"
+            return "Hi! I'm the Nimbus support assistant. I can answer plan and policy questions, and once you're verified I can check your subscription and make account changes. How can I help?"
         if _THANKS.match(text):
-            return "You're welcome! Is there anything else I can help with?"
-        if (_REFUND.search(text) or re.search(r"\b(my|the) order\b", text, re.I)) and not self._order_id(text, history):
-            return "I can help with that. What's your order number? It looks like ORD-1234 and is in your confirmation email."
-
-        relevant = [d for d in docs if d["score"] >= 2.0]
-        if relevant:
-            top = relevant[0]
-            answer = _sentences(top["text"], 3)
-            if len(relevant) > 1 and relevant[1]["score"] > top["score"] * 0.8 and not voice:
-                answer += " " + _sentences(relevant[1]["text"], 1)
-            return answer
-        return (
-            "I'm not certain about that one, and I don't want to guess. "
-            "I can connect you with a specialist if you'd like — just say so."
-        )
+            return "You're welcome! Anything else I can help with?"
+        if pool:
+            return _sentences(pool[0]["text"], 2 if voice else 3)
+        return "I don't have information about that in our documentation, and I don't want to guess. I can connect you with a specialist if you'd like."
 
 
 def make_provider() -> GeminiProvider | MockProvider:

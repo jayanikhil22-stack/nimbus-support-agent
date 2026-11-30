@@ -6,13 +6,14 @@ import { useVoice } from "@/lib/useVoice";
 import { MessageBubble } from "./MessageBubble";
 import { ObservabilityDrawer } from "./ObservabilityDrawer";
 import { VoicePanel } from "./VoicePanel";
+import { CustomerBadge, DemoAccounts } from "./CustomerPanel";
 import { ActivityIcon, MicIcon, PlusIcon, SendIcon, StopIcon } from "./icons";
 
 const SUGGESTIONS = [
-  "Where is my order ORD-1001?",
-  "Can I return ORD-1002?",
-  "How long does international shipping take?",
-  "I want to talk to a human",
+  "We had downtime last month. Can I get a service credit?",
+  "What's the API rate limit on my plan?",
+  "Can I get a refund on an annual plan?",
+  "Is Nimbus HIPAA compliant?",
 ];
 
 export function SupportApp() {
@@ -22,6 +23,7 @@ export function SupportApp() {
   const [drawerOpen, setDrawerOpen] = useState(true);
   const [focusTurnId, setFocusTurnId] = useState<string | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
+  const lastModel = [...agent.messages].reverse().find((m) => m.model)?.model;
 
   useEffect(() => {
     const el = listRef.current;
@@ -53,15 +55,18 @@ export function SupportApp() {
     <div className="flex h-dvh w-full overflow-hidden bg-zinc-100 dark:bg-black">
       <div className="flex min-w-0 flex-1 flex-col">
         <header className="flex items-center gap-2 border-b border-zinc-200 bg-white px-4 py-3 dark:border-zinc-800 dark:bg-zinc-950">
-          <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-indigo-600 text-sm font-bold text-white">A</div>
+          <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-indigo-600 text-sm font-bold text-white">N</div>
           <div className="min-w-0">
-            <h1 className="text-sm font-semibold text-zinc-900 dark:text-zinc-50">Acme Outfitters Support</h1>
+            <h1 className="text-sm font-semibold text-zinc-900 dark:text-zinc-50">Nimbus Support</h1>
             <p className="truncate text-[11px] text-zinc-400">
               {agent.health
-                ? `${agent.health.provider === "mock" ? "Mock LLM" : "Gemini"} · ${agent.health.model} · RAG over ${agent.health.kb_chunks} passages`
+                ? `${agent.health.provider === "mock" ? "Mock LLM" : "Gemini"} · ${lastModel ?? agent.health.model} · ${
+                    agent.health.retrieval === "vector" ? "Qdrant vector RAG" : "keyword RAG"
+                  } over ${agent.health.kb_chunks} chunks`
                 : "Connecting…"}
             </p>
           </div>
+          <CustomerBadge customer={agent.customer} />
           <div className="ml-auto flex items-center gap-1.5">
             <button
               type="button"
@@ -119,7 +124,8 @@ export function SupportApp() {
               <div className="py-10 text-center">
                 <h2 className="text-lg font-semibold text-zinc-800 dark:text-zinc-100">How can we help?</h2>
                 <p className="mt-1 text-sm text-zinc-500">
-                  Ask about an order, returns, shipping or warranties. Type below or turn on voice.
+                  Ask about plans, billing, security or integrations. For account changes, verify with a demo account below.
+                  Type or turn on voice.
                 </p>
                 <div className="mt-5 flex flex-wrap justify-center gap-2">
                   {SUGGESTIONS.map((s) => (
@@ -133,6 +139,7 @@ export function SupportApp() {
                     </button>
                   ))}
                 </div>
+                <DemoAccounts customers={agent.demoCustomers} onUse={(c) => setInput(`I'm ${c.email}, PIN ${c.pin}. `)} />
               </div>
             )}
             {agent.messages.map((m) => (
@@ -202,6 +209,8 @@ export function SupportApp() {
         health={agent.health}
         sessionId={agent.sessionId}
         focusTurnId={focusTurnId}
+        chaos={agent.chaos}
+        onChaosChange={agent.setChaos}
       />
     </div>
   );

@@ -25,11 +25,24 @@ LLM_TIMEOUT_S = float(os.getenv("LLM_TIMEOUT_S", "45"))
 LLM_FIRST_CHUNK_TIMEOUT_S = float(os.getenv("LLM_FIRST_CHUNK_TIMEOUT_S", "15"))
 
 KB_DIR = Path(os.getenv("KB_DIR", BACKEND_DIR / "data" / "kb"))
+KB_INDEX_PATH = Path(os.getenv("KB_INDEX_PATH", BACKEND_DIR / "data" / "kb_index.json"))
 RETRIEVAL_TOP_K = int(os.getenv("RETRIEVAL_TOP_K", "3"))
-MAX_TOOL_ROUNDS = int(os.getenv("MAX_TOOL_ROUNDS", "5"))
+# Cosine-similarity thresholds for gemini-embedding-001 (768-d), calibrated on in-scope vs out-of-scope
+# questions: in-scope 0.67-0.79, off-topic 0.48-0.58. Passages below RAG_MIN_SCORE never reach the prompt.
+RAG_MIN_SCORE = float(os.getenv("RAG_MIN_SCORE", "0.62"))
+RAG_HIGH_SCORE = float(os.getenv("RAG_HIGH_SCORE", "0.70"))
+# Secondary verification: share of an answer's content words that must appear in its sources.
+GROUNDING_MIN_SUPPORT = float(os.getenv("GROUNDING_MIN_SUPPORT", "0.4"))
+
+TOOL_MAX_ATTEMPTS = int(os.getenv("TOOL_MAX_ATTEMPTS", "3"))
+TOOL_TIMEOUT_S = float(os.getenv("TOOL_TIMEOUT_S", "4"))
+TOOL_FAILURE_RATE = float(os.getenv("TOOL_FAILURE_RATE", "0"))  # random transient failures, 0..1
+MAX_TOOL_ROUNDS = int(os.getenv("MAX_TOOL_ROUNDS", "8"))
 HISTORY_TURNS = int(os.getenv("HISTORY_TURNS", "8"))
 
 CORS_ORIGINS = [o.strip() for o in os.getenv("CORS_ORIGINS", "http://localhost:3000,http://127.0.0.1:3000").split(",") if o.strip()]
+# e.g. r"https://.*\.vercel\.app" to allow Vercel preview deployments
+CORS_ORIGIN_REGEX = os.getenv("CORS_ORIGIN_REGEX") or None
 
 # USD per 1M tokens (input, output). Estimates only: override with PRICE_INPUT_PER_M / PRICE_OUTPUT_PER_M
 # when the published price for your model differs.

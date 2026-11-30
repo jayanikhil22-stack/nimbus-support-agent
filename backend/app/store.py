@@ -7,6 +7,8 @@ import uuid
 from dataclasses import dataclass, field
 from typing import Any
 
+from .tools import _new_identity, public_state
+
 
 @dataclass
 class Session:
@@ -15,6 +17,8 @@ class Session:
     # text-only conversation history: {"role": "user"|"model", "text": str, "mode": "text"|"voice"}
     history: list[dict[str, Any]] = field(default_factory=list)
     traces: list[dict[str, Any]] = field(default_factory=list)
+    # verified customer + tool-chain progress; shared by chat and voice because both use this session
+    identity: dict[str, Any] = field(default_factory=_new_identity)
 
     def summary(self) -> dict[str, Any]:
         done = [t for t in self.traces if t.get("status") != "running"]
@@ -23,6 +27,7 @@ class Session:
             "created_at": self.created_at,
             "turns": len(done),
             "messages": self.history,
+            "state": public_state(self.identity),
             "totals": {
                 "input_tokens": sum(t["input_tokens"] for t in done),
                 "output_tokens": sum(t["output_tokens"] for t in done),

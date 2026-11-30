@@ -20,11 +20,21 @@ from pydantic import BaseModel, Field
 from . import config
 from .agent import kb, provider, run_turn
 from .store import store
+from .tools import CUSTOMERS
 
-app = FastAPI(title="Acme Support Agent")
+SCENARIOS = {
+    "C-1001": "Pro, healthy account, last month's uptime 99.6% (eligible for a service credit)",
+    "C-1002": "Starter (free) plan, no contract",
+    "C-1003": "Enterprise with SSO enforced (support can't reset MFA)",
+    "C-1004": "Pro, payment failed: account past due, actions blocked",
+    "C-1005": "Enterprise, contract service is down (graceful degradation)",
+}
+
+app = FastAPI(title="Nimbus Support Agent")
 app.add_middleware(
     CORSMiddleware,
     allow_origins=config.CORS_ORIGINS,
+    allow_origin_regex=config.CORS_ORIGIN_REGEX,
     allow_methods=["*"],
     allow_headers=["*"],
     expose_headers=["X-Session-Id"],
@@ -35,6 +45,7 @@ class ChatRequest(BaseModel):
     message: str = Field(min_length=1, max_length=4000)
     session_id: str | None = Field(default=None, max_length=64)
     mode: Literal["text", "voice"] = "text"
+    chaos: bool = False  # inject a transient failure into the first attempt of every tool call (demo)
 
 
 def _sse(event: str, data: dict) -> str:
@@ -46,7 +57,7 @@ async def chat(req: ChatRequest) -> StreamingResponse:
     session = store.get_or_create(req.session_id)
 
     async def events():
-        async for event, data in run_turn(session, req.message.strip(), req.mode):
+        async for event, data in run_turn(session, req.message.strip(), req.mode, chaos=req.chaos):
             yield _sse(event, data)
 
     return StreamingResponse(
@@ -64,8 +75,21 @@ async def health() -> dict:
         "provider": provider.name,
         "model": config.MODEL,
         "pricing_per_m": {"input": p_in, "output": p_out},
+        "fallback_models": config.FALLBACK_MODELS if provider.name == "gemini" else [],
         "kb_chunks": len(kb.chunks),
+        "retrieval": kb.mode,
+        "retrieval_note": kb.vector_error,
+        "rag_threshold": config.RAG_MIN_SCORE if kb.mode == "vector" else None,
     }
+
+
+@app.get("/demo/customers")
+async def demo_customers() -> list[dict]:
+    """Mock accounts for trying the tool chain (fictional data)."""
+    return [
+        {"customer_id": cid, "name": c["name"], "email": c["email"], "pin": c["pin"], "tier": c["tier"], "scenario": SCENARIOS[cid]}
+        for cid, c in CUSTOMERS.items()
+    ]
 
 
 @app.get("/sessions/{session_id}")
