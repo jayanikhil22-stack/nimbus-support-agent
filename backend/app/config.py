@@ -1,0 +1,44 @@
+"""Runtime configuration, read from environment variables (and backend/.env if present)."""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+
+from dotenv import load_dotenv
+
+BACKEND_DIR = Path(__file__).resolve().parent.parent
+load_dotenv(BACKEND_DIR / ".env")
+
+GEMINI_API_KEY = os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")
+
+# "gemini" when a key is configured, otherwise the deterministic offline mock.
+LLM_PROVIDER = (os.getenv("LLM_PROVIDER") or ("gemini" if GEMINI_API_KEY else "mock")).lower()
+MODEL = os.getenv("GEMINI_MODEL", "gemini-2.5-flash")
+
+KB_DIR = Path(os.getenv("KB_DIR", BACKEND_DIR / "data" / "kb"))
+RETRIEVAL_TOP_K = int(os.getenv("RETRIEVAL_TOP_K", "3"))
+MAX_TOOL_ROUNDS = int(os.getenv("MAX_TOOL_ROUNDS", "5"))
+HISTORY_TURNS = int(os.getenv("HISTORY_TURNS", "8"))
+
+CORS_ORIGINS = [o.strip() for o in os.getenv("CORS_ORIGINS", "http://localhost:3000,http://127.0.0.1:3000").split(",") if o.strip()]
+
+# USD per 1M tokens (input, output). Estimates only: override with PRICE_INPUT_PER_M / PRICE_OUTPUT_PER_M
+# when the published price for your model differs.
+PRICING_PER_M: dict[str, tuple[float, float]] = {
+    "gemini-2.5-flash": (0.30, 2.50),
+    "gemini-2.5-flash-lite": (0.10, 0.40),
+    "gemini-2.5-pro": (1.25, 10.00),
+}
+
+
+def price_for(model: str) -> tuple[float, float]:
+    env_in, env_out = os.getenv("PRICE_INPUT_PER_M"), os.getenv("PRICE_OUTPUT_PER_M")
+    if env_in and env_out:
+        return float(env_in), float(env_out)
+    return PRICING_PER_M.get(model, PRICING_PER_M["gemini-2.5-flash"])
+
+
+def estimate_cost(model: str, input_tokens: int, output_tokens: int) -> float:
+    p_in, p_out = price_for(model)
+    return round(input_tokens / 1e6 * p_in + output_tokens / 1e6 * p_out, 8)
