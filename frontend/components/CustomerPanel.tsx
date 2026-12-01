@@ -41,14 +41,32 @@ export function CustomerBadge({ customer }: { customer: CustomerState | null }) 
 }
 
 /** Fictional accounts for trying the tool chain; each one exercises a different path. */
-export function DemoAccounts({ customers, onUse }: { customers: DemoCustomer[]; onUse: (c: DemoCustomer) => void }) {
+export function DemoAccounts({
+  customers,
+  onUse,
+  compact = false,
+}: {
+  customers: DemoCustomer[];
+  onUse: (c: DemoCustomer) => void;
+  compact?: boolean;
+}) {
   if (!customers.length) return null;
   return (
-    <details className="mx-auto mt-6 max-w-xl rounded-xl border border-zinc-200 bg-white text-left dark:border-zinc-800 dark:bg-zinc-900">
-      <summary className="cursor-pointer px-4 py-2.5 text-sm font-medium text-zinc-700 dark:text-zinc-200">
+    <details
+      className={`rounded-xl border border-zinc-200 bg-white text-left dark:border-zinc-800 dark:bg-zinc-900 ${
+        compact ? "" : "mx-auto mt-6 max-w-xl"
+      }`}
+    >
+      <summary
+        className={`cursor-pointer font-medium text-zinc-700 dark:text-zinc-200 ${compact ? "px-3 py-1.5 text-xs" : "px-4 py-2.5 text-sm"}`}
+      >
         Demo accounts (fictional) for identity verification
       </summary>
-      <ul className="divide-y divide-zinc-100 border-t border-zinc-100 dark:divide-zinc-800 dark:border-zinc-800">
+      <ul
+        className={`divide-y divide-zinc-100 border-t border-zinc-100 dark:divide-zinc-800 dark:border-zinc-800 ${
+          compact ? "max-h-48 overflow-y-auto" : ""
+        }`}
+      >
         {customers.map((c) => (
           <li key={c.customer_id} className="flex items-center gap-3 px-4 py-2 text-xs">
             <div className="min-w-0 flex-1">

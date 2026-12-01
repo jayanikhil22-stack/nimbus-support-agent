@@ -114,8 +114,9 @@ _COMMON = set(
 
 
 _REFUSAL = re.compile(
-    r"\b(don't|do not|doesn't|does not) (have|mention|cover|include)\b|\bnot (sure|certain)\b|\b(couldn't|can't|cannot) (find|confirm|verify)\b"
-    r"|\bno (information|details|policy)\b|\bnot covered\b",
+    r"\b(don't|do not|doesn't|does not|didn't) (have|mention|cover|include|sell|offer|provide|carry|support)\b"
+    r"|\bnot (sure|certain)\b|\b(couldn't|can't|cannot) (find|confirm|verify)\b"
+    r"|\bno (information|details|policy)\b|\bnot covered\b|\bnot something we\b|\boutside (of )?what\b",
     re.I,
 )
 
@@ -185,15 +186,22 @@ def _mask_args(args: dict[str, Any], pin: str | None) -> dict[str, Any]:
 _EMAIL_RE = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
 
 
+_FOLLOW_UP = re.compile(r"^\s*(and|also|what about|how about|same for|and for|for)\b|\b(it|that|this|those|them)\b\??\s*$", re.I)
+
+
 def retrieval_query(message: str, history: list[dict[str, Any]]) -> str:
-    """Short follow-ups and credential-only messages carry little meaning on their own ("and on Enterprise?",
-    "priya@acme.com 4821"), so search with the previous question too."""
-    core = _EMAIL_RE.sub(" ", message)
-    core = re.sub(r"\b(pin|my|is|it's|email)\b|\d+", " ", core, flags=re.I)
-    if len(tokenize(core)) >= 3:
-        return message
+    """Credential-only messages ("priya@acme.com 4821") and explicit follow-ups ("and on Enterprise?") carry
+    little meaning alone, so they search together with the previous question. A new short question
+    ("do you sell kayaks?") is searched on its own, so off-topic questions still score low."""
     prev = next((h["text"] for h in reversed(history) if h["role"] == "user"), "")
-    return f"{prev} {core.strip()}".strip() or message
+    has_credentials = bool(_EMAIL_RE.search(message))
+    core = _EMAIL_RE.sub(" ", message)
+    core = re.sub(r"\b(pin|my|is|it's|email|i'm|im|hi|hello)\b|\d+", " ", core, flags=re.I)
+    if not prev or len(tokenize(core)) >= 3 and not _FOLLOW_UP.search(message):
+        return message
+    if has_credentials or _FOLLOW_UP.search(message):
+        return f"{prev} {core.strip()}".strip()
+    return message
 
 
 async def run_turn(session: Session, message: str, mode: str = "text", chaos: bool = False) -> AsyncIterator[tuple[str, dict]]:

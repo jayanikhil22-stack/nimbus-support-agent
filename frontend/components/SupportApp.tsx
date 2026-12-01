@@ -150,6 +150,9 @@ export function SupportApp() {
 
         <div className="mx-auto w-full max-w-3xl space-y-2 px-4 pb-4">
           {voice.enabled && <VoicePanel voice={voice} />}
+          {agent.messages.length > 0 && (
+            <DemoAccounts compact customers={agent.demoCustomers} onUse={(c) => setInput(`I'm ${c.email}, PIN ${c.pin}. `)} />
+          )}
           <form
             onSubmit={(e) => {
               e.preventDefault();
