@@ -2,7 +2,7 @@
 
 A full-stack customer support AI agent for **Nimbus**, a fictional team-workspace SaaS product with Starter, Pro and Enterprise plans. It handles real-time **streaming chat and live voice** in one shared session, grounds answers in a **Qdrant vector index** of support policies with confidence thresholds and answer verification, and runs an autonomous **multi-step tool chain** (verify identity → subscription tier → contract status → tier-specific docs → simulated action), streaming every step to the UI with full observability.
 
-- **Live demo:** _add your Vercel URL here_
+- **Live demo:** https://nimbus-support-agent-nu.vercel.app (backend: https://nimbus-support-api.onrender.com/health; the free Render tier sleeps after 15 idle minutes, so the first request can take ~50 s)
 - **Walkthrough (Loom):** _add your Loom link here_
 
 | Requirement | Where it lives |

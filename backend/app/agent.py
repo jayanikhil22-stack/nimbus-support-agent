@@ -104,6 +104,13 @@ _GENERIC = set(
     )
 )
 _NUM = re.compile(r"\d+(?:\.\d+)?")
+_COMMON = set(
+    tokenize(
+        "month months week weeks year years today yesterday tomorrow recently earlier later morning evening "
+        "first second third again still already maybe really actually basically quick quickly thing things "
+        "problem problems trouble working broken issue issues happened happen every always never"
+    )
+)
 
 
 _REFUSAL = re.compile(
@@ -129,7 +136,11 @@ def grounding_check(answer: str, sources: str, question: str) -> dict[str, Any]:
     # A term the customer introduced that the whole knowledge base has never heard of ("HIPAA"), which the
     # answer then makes claims about, is the classic hallucination; ordinary product words ("plan") aren't.
     q_terms = {w for w in tokenize(question) if len(w) >= 4 and not w.isdigit() and w not in _GENERIC}
-    novel = sorted(t for t in q_terms & set(words) if t not in src_tokens and t not in _KB_VOCAB)
+    # Only distinctive terms count: short everyday words ("last" month) aren't claims about an unknown topic.
+    novel = sorted(
+        t for t in q_terms & set(words)
+        if len(t) >= 5 and t not in src_tokens and t not in _KB_VOCAB and t not in _COMMON
+    )
     refusal = bool(_REFUSAL.search(answer))
     # the ratio is noisy on short replies ("please share your email and PIN"), so it needs 10+ content words
     flagged = not refusal and ((len(words) >= 10 and support < config.GROUNDING_MIN_SUPPORT) or len(nums) >= 2 or bool(novel))
