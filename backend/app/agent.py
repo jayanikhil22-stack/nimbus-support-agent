@@ -33,7 +33,7 @@ from typing import Any, AsyncIterator
 
 from . import config
 from .kb import GeminiEmbedder, KnowledgeBase, tokenize
-from .llm import estimate_tokens, make_provider
+from .llm import _short_error, estimate_tokens, make_provider
 from .store import Session
 from .tools import public_state, run_tool, ticket_allowed
 
@@ -383,8 +383,11 @@ async def run_turn(session: Session, message: str, mode: str = "text", chaos: bo
         raise
     except Exception as e:  # surface provider errors to the client instead of dropping the stream
         trace["status"] = "error"
-        trace["error"] = f"{type(e).__name__}: {e}"
-        yield ("error", {"message": trace["error"]})
+        trace["error"] = f"{type(e).__name__}: {e}"  # full detail stays in the trace / observability drawer
+        # Graceful fallback for the customer (and spoken in voice mode); no raw provider errors in the chat.
+        yield say(("\n\n" if answer_parts else "") + "Sorry, I'm having trouble reaching our AI service right now. "
+                  "Please try again in a moment, or ask me to connect you with a specialist.")
+        yield ("error", {"message": f"Model unavailable ({_short_error(e)}). Full details are in the trace."})
     finally:
         for s in trace["steps"]:
             if "_t" in s:  # steps interrupted mid-flight
