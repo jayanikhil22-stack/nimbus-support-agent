@@ -80,6 +80,7 @@ async def health() -> dict:
         "retrieval": kb.mode,
         "retrieval_note": kb.vector_error,
         "rag_threshold": config.RAG_MIN_SCORE if kb.mode == "vector" else None,
+        "api_key": config.key_fingerprint(),
     }
 
 

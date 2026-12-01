@@ -10,7 +10,26 @@ from dotenv import load_dotenv
 BACKEND_DIR = Path(__file__).resolve().parent.parent
 load_dotenv(BACKEND_DIR / ".env")
 
-GEMINI_API_KEY = os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")
+def _clean_key(raw: str | None) -> str | None:
+    # Dashboards happily keep a pasted trailing newline, space or quotes, which Google rejects as invalid.
+    if not raw:
+        return None
+    key = raw.strip().strip("\"'").strip()
+    if key.upper().startswith("GEMINI_API_KEY="):  # whole .env line pasted as the value
+        key = key.split("=", 1)[1].strip().strip("\"'")
+    return key or None
+
+
+GEMINI_API_KEY = _clean_key(os.getenv("GEMINI_API_KEY")) or _clean_key(os.getenv("GOOGLE_API_KEY"))
+
+
+def key_fingerprint() -> dict | None:
+    """Length + short SHA-256 prefix: lets you compare deployed vs local keys without revealing either."""
+    import hashlib
+
+    if not GEMINI_API_KEY:
+        return None
+    return {"length": len(GEMINI_API_KEY), "sha256_8": hashlib.sha256(GEMINI_API_KEY.encode()).hexdigest()[:8]}
 
 # "gemini" when a key is configured, otherwise the deterministic offline mock.
 LLM_PROVIDER = (os.getenv("LLM_PROVIDER") or ("gemini" if GEMINI_API_KEY else "mock")).lower()
