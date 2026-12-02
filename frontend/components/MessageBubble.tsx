@@ -123,7 +123,8 @@ export function MessageBubble({ msg, onShowTrace }: { msg: ChatMessage; onShowTr
   }
 
   const streaming = msg.status === "streaming";
-  const showSteps = msg.steps.length > 0 && (streaming || msg.tools.length > 0 || !!msg.retries?.length);
+  // Keep the steps box (with the retrieval confidence chip) after the answer finishes, not just while streaming.
+  const showSteps = msg.steps.length > 0;
 
   return (
     <div className="flex flex-col gap-2">
